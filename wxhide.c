@@ -16,8 +16,6 @@
 #include <kpmodule.h>
 #include <linux/printk.h>
 #include <linux/kernel.h>
-#include <linux/types.h>
-#include <linux/stddef.h>
 #include <linux/string.h>
 #include <linux/sched.h>
 #include <linux/mm_types.h>
@@ -35,9 +33,9 @@ KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
 
 typedef struct wxhide_seq_file {
     char *buf;
-    size_t size;
-    size_t from;
-    size_t count;
+    unsigned long size;
+    unsigned long from;
+    unsigned long count;
 } wxhide_seq_file;
 
 static int target_tgid;
@@ -51,7 +49,7 @@ static int parse_pid(const char *args)
     int value = 0;
     int seen = 0;
 
-    if (args == NULL)
+    if (args == 0)
         return 0;
     while (*args == ' ' || *args == '\t')
         args++;
@@ -74,18 +72,12 @@ static int is_target_process(void)
 
 static int has_token(const char *line, const char *token)
 {
-    return strstr(line, token) != NULL;
+    return strstr(line, token) != 0;
 }
 
-static int has_offset(const char *line, const char *offset)
+static int has_offset(const char *line, const char *needle)
 {
-    char pattern[32];
-    int n;
-
-    n = snprintf(pattern, sizeof(pattern), " %s ", offset);
-    if (n <= 0 || n >= (int)sizeof(pattern))
-        return 0;
-    return strstr(line, pattern) != NULL;
+    return strstr(line, needle) != 0;
 }
 
 static int line_is_frida_artifact(const char *line)
@@ -108,18 +100,18 @@ static int line_is_frida_artifact(const char *line)
      * Anything else is a Frida code-page split.
      */
     if (has_token(line, "libart.so")) {
-        if (has_offset(line, "00351000") ||
-            has_offset(line, "00404000") ||
-            has_offset(line, "00406000") ||
-            has_offset(line, "00554000"))
+        if (has_offset(line, " 00351000 ") ||
+            has_offset(line, " 00404000 ") ||
+            has_offset(line, " 00406000 ") ||
+            has_offset(line, " 00554000 "))
             return 0;
         return 1;
     }
 
     /* bionic libc also has legitimate rwxp data pages. */
     if (has_token(line, "libc.so")) {
-        if (has_offset(line, "000f0000") ||
-            has_offset(line, "00111000"))
+        if (has_offset(line, " 000f0000 ") ||
+            has_offset(line, " 00111000 "))
             return 0;
         return 1;
     }
@@ -146,32 +138,32 @@ static void wxhide_line_before(hook_fargs2_t *args, void *udata)
     wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
     (void)udata;
 
-    if (m != NULL)
+    if (m != 0)
         args->local.data0 = m->count;
 }
 
 static void wxhide_line_after(hook_fargs2_t *args, void *udata)
 {
     wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
-    size_t start;
-    size_t end;
-    size_t len;
+    unsigned long start;
+    unsigned long end;
+    unsigned long len;
     char *line;
     (void)udata;
 
-    if (m == NULL || !is_target_process())
+    if (m == 0 || !is_target_process())
         return;
-    if (kfunc_vmalloc == NULL || kfunc_vfree == NULL)
+    if (kfunc_vmalloc == 0 || kfunc_vfree == 0)
         return;
 
-    start = (size_t)args->local.data0;
+    start = (unsigned long)args->local.data0;
     end = m->count;
     if (end <= start)
         return;
 
     len = end - start;
     line = (char *)kfunc_vmalloc(len + 1);
-    if (line == NULL)
+    if (line == 0)
         return;
 
     memcpy(line, m->buf + start, len);
@@ -196,32 +188,32 @@ static void wxhide_smap_before(hook_fargs3_t *args, void *udata)
     wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
     (void)udata;
 
-    if (m != NULL)
+    if (m != 0)
         args->local.data0 = m->count;
 }
 
 static void wxhide_smap_after(hook_fargs3_t *args, void *udata)
 {
     wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
-    size_t start;
-    size_t end;
-    size_t len;
+    unsigned long start;
+    unsigned long end;
+    unsigned long len;
     char *line;
     (void)udata;
 
-    if (m == NULL || !is_target_process())
+    if (m == 0 || !is_target_process())
         return;
-    if (kfunc_vmalloc == NULL || kfunc_vfree == NULL)
+    if (kfunc_vmalloc == 0 || kfunc_vfree == 0)
         return;
 
-    start = (size_t)args->local.data0;
+    start = (unsigned long)args->local.data0;
     end = m->count;
     if (end <= start)
         return;
 
     len = end - start;
     line = (char *)kfunc_vmalloc(len + 1);
-    if (line == NULL)
+    if (line == 0)
         return;
 
     memcpy(line, m->buf + start, len);
@@ -240,18 +232,18 @@ static long wxhide_init(const char *args, const char *event, void *__user reserv
     target_tgid = parse_pid(args);
     kfunc_vmalloc = (void *(*)(unsigned long))kallsyms_lookup_name("vmalloc");
     kfunc_vfree = (void (*)(void *))kallsyms_lookup_name("vfree");
-    if (kfunc_vmalloc == NULL || kfunc_vfree == NULL) {
+    if (kfunc_vmalloc == 0 || kfunc_vfree == 0) {
         pr_err("wxhide: vmalloc/vfree not found\n");
         return -1;
     }
 
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
-    if (kfunc_show_map_vma != NULL) {
+    if (kfunc_show_map_vma != 0) {
         ret = hook_wrap2(kfunc_show_map_vma, wxhide_map_before,
-                         wxhide_map_after, NULL);
+                         wxhide_map_after, 0);
         if (ret != 0) {
             pr_err("wxhide: hook show_map_vma failed: %d\n", ret);
-            kfunc_show_map_vma = NULL;
+            kfunc_show_map_vma = 0;
             return -1;
         }
         pr_info("wxhide: hooked show_map_vma target=%d\n", target_tgid);
@@ -260,12 +252,12 @@ static long wxhide_init(const char *args, const char *event, void *__user reserv
     }
 
     kfunc_show_smap = (void *)kallsyms_lookup_name("show_smap");
-    if (kfunc_show_smap != NULL) {
+    if (kfunc_show_smap != 0) {
         ret = hook_wrap3(kfunc_show_smap, wxhide_smap_before,
-                         wxhide_smap_after, NULL);
+                         wxhide_smap_after, 0);
         if (ret != 0) {
             pr_warn("wxhide: hook show_smap failed: %d\n", ret);
-            kfunc_show_smap = NULL;
+            kfunc_show_smap = 0;
         } else {
             pr_info("wxhide: hooked show_smap target=%d\n", target_tgid);
         }
@@ -278,31 +270,23 @@ static long wxhide_init(const char *args, const char *event, void *__user reserv
 
 static long wxhide_control(const char *args, char *__user out_msg, int outlen)
 {
-    char buf[64];
-    int n;
-
     target_tgid = parse_pid(args);
-    n = snprintf(buf, sizeof(buf), "wxhide target_tgid=%d\n", target_tgid);
     pr_info("wxhide: control target_tgid=%d\n", target_tgid);
-    if (out_msg != NULL && outlen > 0) {
-        if (n >= outlen)
-            n = outlen - 1;
-        if (n > 0)
-            compat_copy_to_user(out_msg, buf, n + 1);
-    }
+    if (out_msg != 0 && outlen > 0)
+        compat_copy_to_user(out_msg, "wxhide target updated", 22);
     return 0;
 }
 
 static long wxhide_exit(void *__user reserved)
 {
     (void)reserved;
-    if (kfunc_show_map_vma != NULL) {
+    if (kfunc_show_map_vma != 0) {
         hook_unwrap(kfunc_show_map_vma, wxhide_map_before, wxhide_map_after);
-        kfunc_show_map_vma = NULL;
+        kfunc_show_map_vma = 0;
     }
-    if (kfunc_show_smap != NULL) {
+    if (kfunc_show_smap != 0) {
         hook_unwrap(kfunc_show_smap, wxhide_smap_before, wxhide_smap_after);
-        kfunc_show_smap = NULL;
+        kfunc_show_smap = 0;
     }
     pr_info("wxhide: unloaded\n");
     return 0;
