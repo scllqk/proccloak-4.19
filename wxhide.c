@@ -43,6 +43,7 @@ static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
+static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
 
 static int parse_pid(const char *args)
 {
@@ -65,9 +66,10 @@ static int parse_pid(const char *args)
 
 static int is_target_process(void)
 {
-    if (target_tgid <= 0)
+    if (target_tgid <= 0 || kfunc_task_pid_nr_ns == 0)
         return 0;
-    return current->tgid == target_tgid;
+    /* PIDTYPE_TGID == 1; task_struct is opaque in the KPM build. */
+    return kfunc_task_pid_nr_ns((void *)current, 1, 0) == target_tgid;
 }
 
 static int has_token(const char *line, const char *token)
@@ -232,8 +234,11 @@ static long wxhide_init(const char *args, const char *event, void *__user reserv
     target_tgid = parse_pid(args);
     kfunc_vmalloc = (void *(*)(unsigned long))kallsyms_lookup_name("vmalloc");
     kfunc_vfree = (void (*)(void *))kallsyms_lookup_name("vfree");
-    if (kfunc_vmalloc == 0 || kfunc_vfree == 0) {
-        pr_err("wxhide: vmalloc/vfree not found\n");
+    kfunc_task_pid_nr_ns = (int (*)(void *, int, void *))
+        kallsyms_lookup_name("__task_pid_nr_ns");
+    if (kfunc_vmalloc == 0 || kfunc_vfree == 0 ||
+        kfunc_task_pid_nr_ns == 0) {
+        pr_err("wxhide: vmalloc/vfree/__task_pid_nr_ns not found\n");
         return -1;
     }
 
