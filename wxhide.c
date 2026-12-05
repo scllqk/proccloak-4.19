@@ -15,9 +15,13 @@
 #include <compiler.h>
 #include <kpmodule.h>
 #include <linux/printk.h>
+#include <linux/kernel.h>
+#include <linux/types.h>
+#include <linux/stddef.h>
 #include <linux/string.h>
 #include <linux/sched.h>
 #include <linux/mm_types.h>
+#include <asm/current.h>
 #include <hook.h>
 #include <ksyms.h>
 #include <kputils.h>
