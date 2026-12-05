@@ -1,21 +1,21 @@
-# wxhide-4.19
+# proccloak-4.19
 
 Target-scoped `/proc/<pid>/maps` and `/proc/<pid>/smaps` sanitizer KPM for Android 4.19 / ARM64.
 
 This is a separate KPM from `wxshadow-4.19`:
 
 - `wxshadow` hides patched code-page **content** (execute shadow, read original).
-- `wxhide` hides Frida-induced **VMA artifacts** in procfs output.
+- `proccloak` hides Frida-induced **VMA artifacts** in procfs output.
 
 ## Build
 
 GitHub Actions only:
 
 ```bash
-gh workflow run build-kpm.yml -R scllqk/wxhide-4.19 --ref main
+gh workflow run build-kpm.yml -R scllqk/proccloak-4.19 --ref main
 ```
 
-Artifact: `wxhide.kpm`.
+Artifact: `proccloak.kpm`.
 
 ## Load
 
@@ -23,17 +23,17 @@ Target process must be known after the App has started:
 
 ```bash
 # load and target pid in one shot
-kpatch kpm load /data/local/tmp/wxhide.kpm <tgid>
+kpatch kpm load /data/local/tmp/proccloak.kpm <tgid>
 
 # or load first, then set target
-kpatch kpm load /data/local/tmp/wxhide.kpm
-kpatch kpm ctl0 wxhide <tgid>
+kpatch kpm load /data/local/tmp/proccloak.kpm
+kpatch kpm ctl0 proccloak <tgid>
 ```
 
 Unload:
 
 ```bash
-kpatch kpm unload wxhide
+kpatch kpm unload proccloak
 ```
 
 ## Scope
@@ -55,7 +55,7 @@ It does **not** yet hide:
 
 ```bash
 pid=$(pidof com.iss.rizhaobank)
-kpatch kpm load /data/local/tmp/wxhide.kpm "$pid"
+kpatch kpm load /data/local/tmp/proccloak.kpm "$pid"
 # read maps from inside the target process; do not compare maps from shell
 ```
 

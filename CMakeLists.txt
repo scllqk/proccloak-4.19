@@ -1,1 +1,1 @@
-add_kpm_module(wxhide wxhide.c)
+add_kpm_module(proccloak proccloak.c)

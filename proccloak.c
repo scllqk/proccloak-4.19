@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * wxhide - target-scoped /proc/<pid>/maps + smaps sanitizer.
+ * proccloak - target-scoped /proc/<pid>/maps + smaps sanitizer.
  *
  * Prototype for hiding Frida-induced VMA artifacts:
  *   - agent /memfd:<random> mappings (except ART jit-cache memfds)
@@ -25,18 +25,18 @@
 #include <kputils.h>
 #include <linux/kallsyms.h>
 
-KPM_NAME("wxhide");
+KPM_NAME("proccloak");
 KPM_VERSION("0.1.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
 
-typedef struct wxhide_seq_file {
+typedef struct proccloak_seq_file {
     char *buf;
     unsigned long size;
     unsigned long from;
     unsigned long count;
-} wxhide_seq_file;
+} proccloak_seq_file;
 
 static int target_tgid;
 static void *kfunc_show_map_vma;
@@ -135,18 +135,18 @@ static int line_is_frida_artifact(const char *line)
     return 0;
 }
 
-static void wxhide_line_before(hook_fargs2_t *args, void *udata)
+static void proccloak_line_before(hook_fargs2_t *args, void *udata)
 {
-    wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
+    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
     (void)udata;
 
     if (m != 0)
         args->local.data0 = m->count;
 }
 
-static void wxhide_line_after(hook_fargs2_t *args, void *udata)
+static void proccloak_line_after(hook_fargs2_t *args, void *udata)
 {
-    wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
+    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
     unsigned long start;
     unsigned long end;
     unsigned long len;
@@ -175,28 +175,28 @@ static void wxhide_line_after(hook_fargs2_t *args, void *udata)
     kfunc_vfree(line);
 }
 
-static void wxhide_map_before(hook_fargs2_t *args, void *udata)
+static void proccloak_map_before(hook_fargs2_t *args, void *udata)
 {
-    wxhide_line_before(args, udata);
+    proccloak_line_before(args, udata);
 }
 
-static void wxhide_map_after(hook_fargs2_t *args, void *udata)
+static void proccloak_map_after(hook_fargs2_t *args, void *udata)
 {
-    wxhide_line_after(args, udata);
+    proccloak_line_after(args, udata);
 }
 
-static void wxhide_smap_before(hook_fargs3_t *args, void *udata)
+static void proccloak_smap_before(hook_fargs3_t *args, void *udata)
 {
-    wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
+    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
     (void)udata;
 
     if (m != 0)
         args->local.data0 = m->count;
 }
 
-static void wxhide_smap_after(hook_fargs3_t *args, void *udata)
+static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
 {
-    wxhide_seq_file *m = (wxhide_seq_file *)args->arg0;
+    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
     unsigned long start;
     unsigned long end;
     unsigned long len;
@@ -225,7 +225,7 @@ static void wxhide_smap_after(hook_fargs3_t *args, void *udata)
     kfunc_vfree(line);
 }
 
-static long wxhide_init(const char *args, const char *event, void *__user reserved)
+static long proccloak_init(const char *args, const char *event, void *__user reserved)
 {
     int ret;
     (void)event;
@@ -238,65 +238,65 @@ static long wxhide_init(const char *args, const char *event, void *__user reserv
         kallsyms_lookup_name("__task_pid_nr_ns");
     if (kfunc_vmalloc == 0 || kfunc_vfree == 0 ||
         kfunc_task_pid_nr_ns == 0) {
-        pr_err("wxhide: vmalloc/vfree/__task_pid_nr_ns not found\n");
+        pr_err("proccloak: vmalloc/vfree/__task_pid_nr_ns not found\n");
         return -1;
     }
 
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
     if (kfunc_show_map_vma != 0) {
-        ret = hook_wrap2(kfunc_show_map_vma, wxhide_map_before,
-                         wxhide_map_after, 0);
+        ret = hook_wrap2(kfunc_show_map_vma, proccloak_map_before,
+                         proccloak_map_after, 0);
         if (ret != 0) {
-            pr_err("wxhide: hook show_map_vma failed: %d\n", ret);
+            pr_err("proccloak: hook show_map_vma failed: %d\n", ret);
             kfunc_show_map_vma = 0;
             return -1;
         }
-        pr_info("wxhide: hooked show_map_vma target=%d\n", target_tgid);
+        pr_info("proccloak: hooked show_map_vma target=%d\n", target_tgid);
     } else {
-        pr_warn("wxhide: show_map_vma not found\n");
+        pr_warn("proccloak: show_map_vma not found\n");
     }
 
     kfunc_show_smap = (void *)kallsyms_lookup_name("show_smap");
     if (kfunc_show_smap != 0) {
-        ret = hook_wrap3(kfunc_show_smap, wxhide_smap_before,
-                         wxhide_smap_after, 0);
+        ret = hook_wrap3(kfunc_show_smap, proccloak_smap_before,
+                         proccloak_smap_after, 0);
         if (ret != 0) {
-            pr_warn("wxhide: hook show_smap failed: %d\n", ret);
+            pr_warn("proccloak: hook show_smap failed: %d\n", ret);
             kfunc_show_smap = 0;
         } else {
-            pr_info("wxhide: hooked show_smap target=%d\n", target_tgid);
+            pr_info("proccloak: hooked show_smap target=%d\n", target_tgid);
         }
     } else {
-        pr_warn("wxhide: show_smap not found\n");
+        pr_warn("proccloak: show_smap not found\n");
     }
 
     return 0;
 }
 
-static long wxhide_control(const char *args, char *__user out_msg, int outlen)
+static long proccloak_control(const char *args, char *__user out_msg, int outlen)
 {
     target_tgid = parse_pid(args);
-    pr_info("wxhide: control target_tgid=%d\n", target_tgid);
+    pr_info("proccloak: control target_tgid=%d\n", target_tgid);
     if (out_msg != 0 && outlen > 0)
-        compat_copy_to_user(out_msg, "wxhide target updated", 22);
+        compat_copy_to_user(out_msg, "proccloak target updated", 22);
     return 0;
 }
 
-static long wxhide_exit(void *__user reserved)
+static long proccloak_exit(void *__user reserved)
 {
     (void)reserved;
     if (kfunc_show_map_vma != 0) {
-        hook_unwrap(kfunc_show_map_vma, wxhide_map_before, wxhide_map_after);
+        hook_unwrap(kfunc_show_map_vma, proccloak_map_before, proccloak_map_after);
         kfunc_show_map_vma = 0;
     }
     if (kfunc_show_smap != 0) {
-        hook_unwrap(kfunc_show_smap, wxhide_smap_before, wxhide_smap_after);
+        hook_unwrap(kfunc_show_smap, proccloak_smap_before, proccloak_smap_after);
         kfunc_show_smap = 0;
     }
-    pr_info("wxhide: unloaded\n");
+    pr_info("proccloak: unloaded\n");
     return 0;
 }
 
-KPM_INIT(wxhide_init);
-KPM_CTL0(wxhide_control);
-KPM_EXIT(wxhide_exit);
+KPM_INIT(proccloak_init);
+KPM_CTL0(proccloak_control);
+KPM_EXIT(proccloak_exit);

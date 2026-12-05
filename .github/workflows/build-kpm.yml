@@ -1,4 +1,4 @@
-name: build-wxhide
+name: build-proccloak
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout wxhide
+      - name: Checkout proccloak
         uses: actions/checkout@v4
 
       - name: Checkout mkpms build harness
@@ -21,8 +21,8 @@ jobs:
           cd mkpms
           git submodule update --init --recursive
           cd ..
-          mkdir -p mkpms/kpms/wxhide
-          cp wxhide.c CMakeLists.txt mkpms/kpms/wxhide/
+          mkdir -p mkpms/kpms/proccloak
+          cp proccloak.c CMakeLists.txt mkpms/kpms/proccloak/
 
       - name: Install cross toolchain
         run: |
@@ -30,17 +30,17 @@ jobs:
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu cmake make
           aarch64-linux-gnu-gcc --version
 
-      - name: Build wxhide.kpm
+      - name: Build proccloak.kpm
         run: |
           cmake -S mkpms -B mkpms/build \
             -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build mkpms/build --target wxhide.kpm -j"$(nproc)"
-          ls -l mkpms/build/kpms/wxhide/wxhide.kpm
+          cmake --build mkpms/build --target proccloak.kpm -j"$(nproc)"
+          ls -l mkpms/build/kpms/proccloak/proccloak.kpm
 
       - name: Smoke check
         run: |
-          H=mkpms/build/kpms/wxhide/wxhide.kpm
+          H=mkpms/build/kpms/proccloak/proccloak.kpm
           test -s "$H"
           aarch64-linux-gnu-nm "$H" | grep -q "kpm_initcall"
           echo SMOKE-OK
@@ -48,7 +48,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wxhide-${{ github.sha }}
-          path: mkpms/build/kpms/wxhide/wxhide.kpm
+          name: proccloak-${{ github.sha }}
+          path: mkpms/build/kpms/proccloak/proccloak.kpm
           if-no-files-found: error
           retention-days: 14
