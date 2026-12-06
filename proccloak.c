@@ -223,7 +223,6 @@ static void proccloak_sys_sigaction_before(hook_fargs1_t *args, void *udata)
     (void)udata;
 
     args->local.data0 = 0;
-    pr_info("proccloak: syshook entry target=%d\n", target_tgid);
     if (regs == 0)
         return;
     sig = regs->regs[0];
@@ -262,8 +261,6 @@ static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
     (void)udata;
 
     args->local.data0 = 0;
-    pr_info("proccloak: dosig entry target=%d sig=%d act=%lx oact=%lx\n",
-            target_tgid, sig, act, oact);
     if (!is_target_process() || act != 0 || oact == 0)
         return;
     if (sig != SIGTRAP && sig != SIGBUS && sig != SIGSEGV && sig != SIGILL)
