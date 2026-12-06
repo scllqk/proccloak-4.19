@@ -51,6 +51,7 @@ static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
 static void *kfunc_do_sigaction;
 static void *kfunc_sys_rt_sigaction;
+static void *kfunc_compat_sys_rt_sigaction;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
@@ -223,9 +224,11 @@ static void proccloak_sys_sigaction_before(hook_fargs1_t *args, void *udata)
     (void)udata;
 
     args->local.data0 = 0;
-    pr_info("proccloak: syshook entry target=%d\n", target_tgid);
     if (regs == 0)
         return;
+    pr_info("proccloak: syse pid=%d sig=%lu act=%lx oact=%lx target=%d\n",
+            kfunc_task_pid_nr_ns((void *) current, 1, 0),
+            regs->regs[0], regs->regs[1], regs->regs[2], target_tgid);
     sig = regs->regs[0];
     act = regs->regs[1];
     oact = regs->regs[2];
@@ -358,6 +361,21 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_map_vma not found\n");
     }
 
+    kfunc_compat_sys_rt_sigaction =
+        (void *)kallsyms_lookup_name("__arm64_compat_sys_rt_sigaction");
+    if (kfunc_compat_sys_rt_sigaction != 0) {
+        ret = hook_wrap1(kfunc_compat_sys_rt_sigaction,
+                         proccloak_sys_sigaction_before,
+                         proccloak_sys_sigaction_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook compat_rt_sigaction failed: %d\n", ret);
+            kfunc_compat_sys_rt_sigaction = 0;
+        } else {
+            pr_info("proccloak: hooked compat_rt_sigaction=%px\n",
+                    kfunc_compat_sys_rt_sigaction);
+        }
+    }
+
     kfunc_sys_rt_sigaction = (void *)kallsyms_lookup_name("__arm64_sys_rt_sigaction");
     if (kfunc_sys_rt_sigaction != 0) {
         ret = hook_wrap1(kfunc_sys_rt_sigaction, proccloak_sys_sigaction_before,
@@ -432,6 +450,10 @@ static long proccloak_exit(void *__user reserved)
     if (kfunc_sys_rt_sigaction != 0) {
         hook_unwrap(kfunc_sys_rt_sigaction, proccloak_sys_sigaction_before, proccloak_sys_sigaction_after);
         kfunc_sys_rt_sigaction = 0;
+    }
+    if (kfunc_compat_sys_rt_sigaction != 0) {
+        hook_unwrap(kfunc_compat_sys_rt_sigaction, proccloak_sys_sigaction_before, proccloak_sys_sigaction_after);
+        kfunc_compat_sys_rt_sigaction = 0;
     }
     pr_info("proccloak: unloaded\n");
     return 0;
