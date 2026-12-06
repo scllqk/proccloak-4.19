@@ -105,14 +105,14 @@ static int line_is_frida_artifact(const char *line)
 
     /*
      * boot.oat has two legitimate rwxp pages on this build.  A Java hook
-     * creates an additional split at the ArtMethod page; hide that split.
+     * creates a third rwxp page holding the quick-entry stub, and the hooked
+     * ArtMethod's entry_point points into it.  Hiding that page leaves a hole
+     * in maps, so an integrity check that resolves entry_point through maps
+     * sees it as unmapped and flags the method.  Keep every boot.oat rwxp
+     * visible; it is a legitimate .oat mapping, not an anonymous exec page.
      */
-    if (has_token(line, "boot.oat")) {
-        if (has_offset(line, " 003a6000 ") ||
-            has_offset(line, " 0086e000 "))
-            return 0;
-        return 1;
-    }
+    if (has_token(line, "boot.oat"))
+        return 0;
 
     /* The packed target's own rwxp segment is not Frida. */
     if (has_token(line, "libDexHelper.so"))
