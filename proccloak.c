@@ -7,9 +7,10 @@
  *   - rwxp splits introduced into libc/libart/libselinux/libandroid_runtime
  *   - anonymous rwxp trampoline pages
  *
- * Only the process selected by the load argument or ctl0 is affected.
- * The maps/smaps text is generated normally and then truncated per VMA line;
- * the actual VMA and PTE state are not touched.
+ * With no load argument (target 0) every process is filtered.  A positive
+ * argument selects one tgid, and -1 disables filtering.  The maps/smaps text
+ * is generated normally and then truncated per VMA line; the actual VMA and
+ * PTE state are not touched.
  */
 
 #include <compiler.h>
@@ -54,6 +55,9 @@ static int parse_pid(const char *args)
         return 0;
     while (*args == ' ' || *args == '\t')
         args++;
+    if (args[0] == '-' && args[1] == '1' &&
+        (args[2] == '\0' || args[2] == ' ' || args[2] == '\t'))
+        return -1;
     while (*args >= '0' && *args <= '9') {
         value = value * 10 + (*args - '0');
         seen = 1;
@@ -66,7 +70,12 @@ static int parse_pid(const char *args)
 
 static int is_target_process(void)
 {
-    if (target_tgid <= 0 || kfunc_task_pid_nr_ns == 0)
+    /* -1 = disabled; 0 = all processes; >0 = one tgid. */
+    if (target_tgid < 0)
+        return 0;
+    if (target_tgid == 0)
+        return 1;
+    if (kfunc_task_pid_nr_ns == 0)
         return 0;
     /* PIDTYPE_TGID == 1; task_struct is opaque in the KPM build. */
     return kfunc_task_pid_nr_ns((void *)current, 1, 0) == target_tgid;

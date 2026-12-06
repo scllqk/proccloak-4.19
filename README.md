@@ -19,15 +19,17 @@ Artifact: `proccloak.kpm`.
 
 ## Load
 
-Target process must be known after the App has started:
+Default is global (target 0), so no pid is needed:
 
 ```bash
-# load and target pid in one shot
-kpatch kpm load /data/local/tmp/proccloak.kpm <tgid>
-
-# or load first, then set target
+# global: all processes
 kpatch kpm load /data/local/tmp/proccloak.kpm
+
+# target one process
 kpatch kpm ctl0 proccloak <tgid>
+
+# disable
+kpatch kpm ctl0 proccloak -1
 ```
 
 Unload:
@@ -38,7 +40,8 @@ kpatch kpm unload proccloak
 
 ## Scope
 
-Hides only for the selected `tgid` when that process reads its own maps/smaps:
+Hides for all processes by default (target 0), or only for the selected `tgid`
+after `ctl0 proccloak <tgid>`:
 
 - `/memfd:<random>` agent mappings, except ART `jit-cache` / `jit-zygote-cache`
 - Frida `rwxp` splits in `libc.so`, `libart.so`, `libselinux.so`, `libandroid_runtime.so`
