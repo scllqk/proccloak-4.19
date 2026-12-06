@@ -21,16 +21,12 @@
 #include <linux/string.h>
 #include <linux/sched.h>
 #include <linux/mm_types.h>
+#include <linux/signal.h>
 #include <asm/current.h>
 #include <hook.h>
 #include <ksyms.h>
 #include <kputils.h>
 #include <linux/kallsyms.h>
-
-#define SIGILL 4
-#define SIGTRAP 5
-#define SIGBUS 7
-#define SIGSEGV 11
 
 KPM_NAME("proccloak");
 KPM_VERSION("0.1.0");
