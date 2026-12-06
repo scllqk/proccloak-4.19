@@ -5,7 +5,8 @@
  * Prototype for hiding Frida-induced VMA artifacts:
  *   - agent /memfd:<random> mappings (except ART jit-cache memfds)
  *   - rwxp splits introduced into libc/libart/libselinux/libandroid_runtime
- *   - anonymous rwxp trampoline pages
+ *   - anonymous rwxp pages are left visible on purpose: hiding them makes
+ *     a detector's own mmap(PROT_RWX) probe disappear, which is itself a tell.
  *
  * With no load argument (target 0) every process is filtered.  A positive
  * argument selects one tgid, and -1 disables filtering.  The maps/smaps text
@@ -141,15 +142,6 @@ static int line_is_frida_artifact(const char *line)
     /* These two normally have no rwxp in the app; any rwxp is a split. */
     if (has_token(line, "libselinux.so") ||
         has_token(line, "libandroid_runtime.so"))
-        return 1;
-
-    /*
-     * Anonymous rwxp trampoline page.  [anon:...] and file-backed mappings
-     * are skipped; only a bare 00:00 0 mapping is considered.
-     */
-    if (!has_token(line, "[") &&
-        !has_token(line, "/") &&
-        has_token(line, " 00:00 0"))
         return 1;
 
     return 0;
