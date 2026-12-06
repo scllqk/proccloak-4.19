@@ -91,104 +91,68 @@ static int has_offset(const char *line, const char *needle)
     return strstr(line, needle) != 0;
 }
 
-enum {
-    CLOAK_KEEP = 0,
-    CLOAK_DROP = 1,
-    CLOAK_RELABEL_RX = 2,
-    CLOAK_RELABEL_AGENT = 3
-};
-
-static int cloak_action(const char *line)
+static int line_is_frida_artifact(const char *line)
 {
-    /* Agent memfd: keep the range visible to mincore, but relabel it as a
-     * normal Android ashmem JIT cache.  Removing the line leaves a maps hole
-     * that mincore gap detection can find. */
+    /* Agent memfd: keep ART jit caches visible. */
     if (has_token(line, "/memfd:") &&
         !has_token(line, "jit-cache") &&
         !has_token(line, "jit-zygote-cache"))
-        return CLOAK_RELABEL_AGENT;
+        return 1;
 
     if (!has_token(line, " rwxp "))
-        return CLOAK_KEEP;
+        return 0;
 
-    /* The packed target's own rwxp segment is not Frida. */
-    if (has_token(line, "libDexHelper.so"))
-        return CLOAK_KEEP;
-
-    /* boot.oat has two legitimate rwxp pages on this build. */
+    /*
+     * boot.oat has two legitimate rwxp pages on this build.  A Java hook
+     * creates an additional split at the ArtMethod page; hide that split.
+     */
     if (has_token(line, "boot.oat")) {
         if (has_offset(line, " 003a6000 ") ||
             has_offset(line, " 0086e000 "))
-            return CLOAK_KEEP;
-        return CLOAK_RELABEL_RX;
+            return 0;
+        return 1;
     }
 
-    /* libart has four legitimate rwxp data segments on this build. */
+    /* The packed target's own rwxp segment is not Frida. */
+    if (has_token(line, "libDexHelper.so"))
+        return 0;
+
+    /*
+     * libart has four legitimate rwxp data segments on this build.
+     * Anything else is a Frida code-page split.
+     */
     if (has_token(line, "libart.so")) {
         if (has_offset(line, " 00351000 ") ||
             has_offset(line, " 00404000 ") ||
             has_offset(line, " 00406000 ") ||
             has_offset(line, " 00554000 "))
-            return CLOAK_KEEP;
-        return CLOAK_RELABEL_RX;
+            return 0;
+        return 1;
     }
 
     /* bionic libc also has legitimate rwxp data pages. */
     if (has_token(line, "libc.so")) {
         if (has_offset(line, " 000f0000 ") ||
             has_offset(line, " 00111000 "))
-            return CLOAK_KEEP;
-        return CLOAK_RELABEL_RX;
+            return 0;
+        return 1;
     }
 
+    /* These two normally have no rwxp in the app; any rwxp is a split. */
     if (has_token(line, "libselinux.so") ||
         has_token(line, "libandroid_runtime.so"))
-        return CLOAK_RELABEL_RX;
+        return 1;
 
-    /* Do not hide arbitrary anonymous rwxp.  A detector that allocates its
-     * own rwxp mapping must still see it; hiding it identifies proccloak. */
-    return CLOAK_KEEP;
-}
+    /*
+     * Anonymous rwxp trampoline page.  [anon:...] and file-backed mappings
+     * are skipped; only a bare 00:00 0 mapping is considered.
+     */
+    if (!has_token(line, "[") &&
+        !has_token(line, "/") &&
+        has_token(line, " 00:00 0"))
+        return 1;
 
-static void proccloak_apply_line(proccloak_seq_file *m, unsigned long start,
-    char *line, unsigned long len)
-{
-    int action = cloak_action(line);
-
-    if (action == CLOAK_DROP) {
-        m->count = start;
-        return;
-    }
-
-    if (action == CLOAK_RELABEL_RX) {
-        char *p = strstr(line, " rwxp ");
-        if (p != 0)
-            memcpy(p + 1, "r-xp", 4);
-        memcpy(m->buf + start, line, len);
-        m->count = start + len;
-        return;
-    }
-
-    if (action == CLOAK_RELABEL_AGENT) {
-        static const char newpath[] = "/dev/ashmem/dalvik-jit-code-cache";
-        char newline[1024];
-        char *p = strstr(line, "/memfd:");
-        unsigned long prefix;
-        unsigned long newlen;
-
-        if (p == 0)
-            return;
-        prefix = (unsigned long)(p - line);
-        if (prefix + sizeof(newpath) + 2 >= sizeof(newline))
-            return;
-        memcpy(newline, line, prefix);
-        memcpy(newline + prefix, newpath, sizeof(newpath) - 1);
-        newlen = prefix + sizeof(newpath) - 1;
-        newline[newlen++] = '\n';
-        memcpy(m->buf + start, newline, newlen);
-        m->count = start + newlen;
-        return;
-    }
+    return 0;
 }
 
 static void proccloak_line_before(hook_fargs2_t *args, void *udata)
@@ -220,17 +184,14 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
         return;
 
     len = end - start;
-    line = (char *)kfunc_vmalloc(2048);
+    line = (char *)kfunc_vmalloc(len + 1);
     if (line == 0)
         return;
 
-    if (len >= 2048) {
-        kfunc_vfree(line);
-        return;
-    }
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    proccloak_apply_line(m, start, line, len);
+    if (line_is_frida_artifact(line))
+        m->count = start;
     kfunc_vfree(line);
 }
 
@@ -273,17 +234,14 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
         return;
 
     len = end - start;
-    line = (char *)kfunc_vmalloc(2048);
+    line = (char *)kfunc_vmalloc(len + 1);
     if (line == 0)
         return;
 
-    if (len >= 2048) {
-        kfunc_vfree(line);
-        return;
-    }
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    proccloak_apply_line(m, start, line, len);
+    if (line_is_frida_artifact(line))
+        m->count = start;
     kfunc_vfree(line);
 }
 
