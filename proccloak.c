@@ -102,6 +102,17 @@ static int line_is_frida_artifact(const char *line)
     if (!has_token(line, " rwxp "))
         return 0;
 
+    /*
+     * boot.oat has two legitimate rwxp pages on this build.  A Java hook
+     * creates an additional split at the ArtMethod page; hide that split.
+     */
+    if (has_token(line, "boot.oat")) {
+        if (has_offset(line, " 003a6000 ") ||
+            has_offset(line, " 0086e000 "))
+            return 0;
+        return 1;
+    }
+
     /* The packed target's own rwxp segment is not Frida. */
     if (has_token(line, "libDexHelper.so"))
         return 0;
