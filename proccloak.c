@@ -22,6 +22,7 @@
 #include <linux/sched.h>
 #include <linux/mm_types.h>
 #include <asm/current.h>
+#include <asm/ptrace.h>
 #include <hook.h>
 #include <ksyms.h>
 #include <kputils.h>
@@ -49,6 +50,7 @@ static int target_tgid;
 static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
 static void *kfunc_do_sigaction;
+static void *kfunc_sys_rt_sigaction;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
@@ -214,6 +216,43 @@ static void proccloak_map_after(hook_fargs2_t *args, void *udata)
     proccloak_line_after(args, udata);
 }
 
+static void proccloak_sys_sigaction_before(hook_fargs1_t *args, void *udata)
+{
+    struct pt_regs *regs = (struct pt_regs *) args->arg0;
+    unsigned long sig, act, oact;
+    (void)udata;
+
+    args->local.data0 = 0;
+    if (regs == 0)
+        return;
+    sig = regs->regs[0];
+    act = regs->regs[1];
+    oact = regs->regs[2];
+
+    if (!is_target_process() || act != 0 || oact == 0)
+        return;
+    if (sig != SIGTRAP && sig != SIGBUS && sig != SIGSEGV && sig != SIGILL)
+        return;
+    pr_info("proccloak: sys_sigquery sig=%lu oact=%px\n", sig, (void *) oact);
+    args->local.data0 = oact;
+}
+
+static void proccloak_sys_sigaction_after(hook_fargs1_t *args, void *udata)
+{
+    unsigned long oact = args->local.data0;
+    struct proccloak_k_sigaction zero;
+    (void)udata;
+
+    if (oact == 0)
+        return;
+    zero.sa.handler = 0;
+    zero.sa.mask = 0;
+    zero.sa.flags = 0;
+    zero.sa.restorer = 0;
+    pr_info("proccloak: sys_sigspoof oact=%px\n", (void *) oact);
+    compat_copy_to_user((void *) oact, &zero, sizeof(zero));
+}
+
 static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
 {
     int sig = (int) args->arg0;
@@ -316,6 +355,21 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_map_vma not found\n");
     }
 
+    kfunc_sys_rt_sigaction = (void *)kallsyms_lookup_name("__arm64_sys_rt_sigaction");
+    if (kfunc_sys_rt_sigaction != 0) {
+        ret = hook_wrap1(kfunc_sys_rt_sigaction, proccloak_sys_sigaction_before,
+                         proccloak_sys_sigaction_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook sys_rt_sigaction failed: %d\n", ret);
+            kfunc_sys_rt_sigaction = 0;
+        } else {
+            pr_info("proccloak: hooked sys_rt_sigaction=%px target=%d\n",
+                    kfunc_sys_rt_sigaction, target_tgid);
+        }
+    } else {
+        pr_warn("proccloak: sys_rt_sigaction not found\n");
+    }
+
     kfunc_do_sigaction = (void *)kallsyms_lookup_name("do_sigaction");
     if (kfunc_do_sigaction != 0) {
         ret = hook_wrap3(kfunc_do_sigaction, proccloak_sigaction_before,
@@ -371,6 +425,10 @@ static long proccloak_exit(void *__user reserved)
     if (kfunc_do_sigaction != 0) {
         hook_unwrap(kfunc_do_sigaction, proccloak_sigaction_before, proccloak_sigaction_after);
         kfunc_do_sigaction = 0;
+    }
+    if (kfunc_sys_rt_sigaction != 0) {
+        hook_unwrap(kfunc_sys_rt_sigaction, proccloak_sys_sigaction_before, proccloak_sys_sigaction_after);
+        kfunc_sys_rt_sigaction = 0;
     }
     pr_info("proccloak: unloaded\n");
     return 0;
