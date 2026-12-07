@@ -34,7 +34,7 @@
 #include <linux/kallsyms.h>
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.2.0");
+KPM_VERSION("0.2.2");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/mount/CA/overlay sanitizer for Frida artifacts");
@@ -62,7 +62,7 @@ static unsigned long (*kfunc_copy_from_user)(void *to, const void __user *from,
                                              unsigned long n);
 static void *(*kfunc_fget)(unsigned int fd);
 static void (*kfunc_fput)(void *file);
-static char *(*kfunc_d_path)(const void *path, char *buf, int buflen);
+static char *(*kfunc_file_path)(void *file, char *buf, int buflen);
 static void (*kfunc_get_task_comm)(char *buf, void *task);
 
 #ifndef EXT4_SUPER_MAGIC
@@ -105,13 +105,14 @@ static int is_ca_dir_fd(unsigned int fd)
     char *p;
     void *file;
 
-    if (kfunc_fget == 0 || kfunc_fput == 0 || kfunc_d_path == 0)
+    if (kfunc_fget == 0 || kfunc_fput == 0 || kfunc_file_path == 0)
         return 0;
     file = kfunc_fget(fd);
     if (file == 0)
         return 0;
-    p = kfunc_d_path((char *)file + 16 /* struct file::f_path, 4.19 */,
-                     path, sizeof(path));
+    /* Do not touch struct file layout: it is __randomize_layout in this
+     * kernel.  file_path() is the kernel-side helper that knows f_path. */
+    p = kfunc_file_path(file, path, sizeof(path));
     kfunc_fput(file);
     if (p == 0)
         return 0;
@@ -517,16 +518,16 @@ static long proccloak_init(const char *args, const char *event, void *__user res
             kallsyms_lookup_name("__arch_copy_from_user");
     kfunc_fget = (void *(*)(unsigned int))kallsyms_lookup_name("fget");
     kfunc_fput = (void (*)(void *))kallsyms_lookup_name("fput");
-    kfunc_d_path = (char *(*)(const void *, char *, int))
-        kallsyms_lookup_name("d_path");
+    kfunc_file_path = (char *(*)(void *, char *, int))
+        kallsyms_lookup_name("file_path");
     kfunc_get_task_comm = (void (*)(char *, void *))
         kallsyms_lookup_name("__get_task_comm");
     if (kfunc_get_task_comm == 0)
         kfunc_get_task_comm = (void (*)(char *, void *))
             kallsyms_lookup_name("get_task_comm");
-    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px d_path=%px comm=%px\n",
+    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px file_path=%px comm=%px\n",
             kfunc_kmalloc, kfunc_kfree, kfunc_copy_from_user,
-            kfunc_fget, kfunc_fput, kfunc_d_path, kfunc_get_task_comm);
+            kfunc_fget, kfunc_fput, kfunc_file_path, kfunc_get_task_comm);
 
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
     if (kfunc_show_map_vma != 0) {
