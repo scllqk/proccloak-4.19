@@ -43,6 +43,8 @@ typedef struct proccloak_seq_file {
 static int target_tgid;
 static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
+static void *kfunc_show_mountinfo;
+static void *kfunc_show_vfsmnt;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
@@ -266,6 +268,52 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
     kfunc_vfree(line);
 }
 
+static int line_is_cert_tmpfs(const char *line)
+{
+    return has_token(line, "/system/etc/security/cacerts") &&
+           has_token(line, " tmpfs ");
+}
+
+static void rewrite_cert_mount_path(proccloak_seq_file *m, unsigned long start,
+                                    const char *line)
+{
+    char *p = strstr(line, "/system/etc/security/cacerts");
+
+    if (p != 0)
+        memcpy(m->buf + start + (p - line), "/systex", 7);
+}
+
+static void proccloak_mount_after(hook_fargs2_t *args, void *udata)
+{
+    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
+    unsigned long start;
+    unsigned long end;
+    unsigned long len;
+    char *line;
+    (void)udata;
+
+    if (m == 0 || !is_target_process())
+        return;
+    if (kfunc_vmalloc == 0 || kfunc_vfree == 0)
+        return;
+
+    start = (unsigned long)args->local.data0;
+    end = m->count;
+    if (end <= start)
+        return;
+
+    len = end - start;
+    line = (char *)kfunc_vmalloc(len + 1);
+    if (line == 0)
+        return;
+
+    memcpy(line, m->buf + start, len);
+    line[len] = 0;
+    if (line_is_cert_tmpfs(line))
+        rewrite_cert_mount_path(m, start, line);
+    kfunc_vfree(line);
+}
+
 static long proccloak_init(const char *args, const char *event, void *__user reserved)
 {
     int ret;
@@ -311,6 +359,34 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_smap not found\n");
     }
 
+    kfunc_show_mountinfo = (void *)kallsyms_lookup_name("show_mountinfo");
+    if (kfunc_show_mountinfo != 0) {
+        ret = hook_wrap2(kfunc_show_mountinfo, proccloak_line_before,
+                         proccloak_mount_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook show_mountinfo failed: %d\n", ret);
+            kfunc_show_mountinfo = 0;
+        } else {
+            pr_info("proccloak: hooked show_mountinfo target=%d\n", target_tgid);
+        }
+    } else {
+        pr_warn("proccloak: show_mountinfo not found\n");
+    }
+
+    kfunc_show_vfsmnt = (void *)kallsyms_lookup_name("show_vfsmnt");
+    if (kfunc_show_vfsmnt != 0) {
+        ret = hook_wrap2(kfunc_show_vfsmnt, proccloak_line_before,
+                         proccloak_mount_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook show_vfsmnt failed: %d\n", ret);
+            kfunc_show_vfsmnt = 0;
+        } else {
+            pr_info("proccloak: hooked show_vfsmnt target=%d\n", target_tgid);
+        }
+    } else {
+        pr_warn("proccloak: show_vfsmnt not found\n");
+    }
+
     return 0;
 }
 
@@ -333,6 +409,14 @@ static long proccloak_exit(void *__user reserved)
     if (kfunc_show_smap != 0) {
         hook_unwrap(kfunc_show_smap, proccloak_smap_before, proccloak_smap_after);
         kfunc_show_smap = 0;
+    }
+    if (kfunc_show_mountinfo != 0) {
+        hook_unwrap(kfunc_show_mountinfo, proccloak_line_before, proccloak_mount_after);
+        kfunc_show_mountinfo = 0;
+    }
+    if (kfunc_show_vfsmnt != 0) {
+        hook_unwrap(kfunc_show_vfsmnt, proccloak_line_before, proccloak_mount_after);
+        kfunc_show_vfsmnt = 0;
     }
     pr_info("proccloak: unloaded\n");
     return 0;
