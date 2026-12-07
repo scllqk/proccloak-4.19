@@ -520,7 +520,10 @@ static long proccloak_init(const char *args, const char *event, void *__user res
     kfunc_d_path = (char *(*)(const void *, char *, int))
         kallsyms_lookup_name("d_path");
     kfunc_get_task_comm = (void (*)(char *, void *))
-        kallsyms_lookup_name("get_task_comm");
+        kallsyms_lookup_name("__get_task_comm");
+    if (kfunc_get_task_comm == 0)
+        kfunc_get_task_comm = (void (*)(char *, void *))
+            kallsyms_lookup_name("get_task_comm");
     pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px d_path=%px comm=%px\n",
             kfunc_kmalloc, kfunc_kfree, kfunc_copy_from_user,
             kfunc_fget, kfunc_fput, kfunc_d_path, kfunc_get_task_comm);
