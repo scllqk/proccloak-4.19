@@ -34,7 +34,7 @@
 #include <linux/kallsyms.h>
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.2.2");
+KPM_VERSION("0.2.3");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/mount/CA/overlay sanitizer for Frida artifacts");
@@ -64,6 +64,7 @@ static void *(*kfunc_fget)(unsigned int fd);
 static void (*kfunc_fput)(void *file);
 static char *(*kfunc_file_path)(void *file, char *buf, int buflen);
 static void (*kfunc_get_task_comm)(char *buf, void *task);
+static void *kfunc_vfs_statfs;
 
 #ifndef EXT4_SUPER_MAGIC
 #define EXT4_SUPER_MAGIC 0xEF53
@@ -146,6 +147,27 @@ static void proccloak_statfs_after(hook_fargs2_t *args, void *udata)
         (unsigned int)f_type != 0x01021994U)
         return;
     compat_copy_to_user(ubuf, &ext4_type, sizeof(ext4_type));
+}
+
+static void proccloak_vfs_statfs_before(hook_fargs2_t *args, void *udata)
+{
+    (void)args;
+    (void)udata;
+}
+
+static void proccloak_vfs_statfs_after(hook_fargs2_t *args, void *udata)
+{
+    unsigned long *type;
+
+    (void)udata;
+    if (!is_target_app() || args->ret != 0)
+        return;
+    /* vfs_statfs(path, struct kstatfs *buf); f_type is the first word. */
+    type = (unsigned long *)args->arg1;
+    if (type == 0)
+        return;
+    if (*type == 0x794c7630UL || *type == 0x01021994UL)
+        *type = EXT4_SUPER_MAGIC;
 }
 
 static void proccloak_getdents64_after(hook_fargs3_t *args, void *udata)
@@ -525,9 +547,11 @@ static long proccloak_init(const char *args, const char *event, void *__user res
     if (kfunc_get_task_comm == 0)
         kfunc_get_task_comm = (void (*)(char *, void *))
             kallsyms_lookup_name("get_task_comm");
-    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px file_path=%px comm=%px\n",
+    kfunc_vfs_statfs = (void *)kallsyms_lookup_name("vfs_statfs");
+    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px file_path=%px comm=%px vfs_statfs=%px\n",
             kfunc_kmalloc, kfunc_kfree, kfunc_copy_from_user,
-            kfunc_fget, kfunc_fput, kfunc_file_path, kfunc_get_task_comm);
+            kfunc_fget, kfunc_fput, kfunc_file_path, kfunc_get_task_comm,
+            kfunc_vfs_statfs);
 
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
     if (kfunc_show_map_vma != 0) {
@@ -585,17 +609,18 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_vfsmnt not found\n");
     }
 
-    ret = hook_syscalln(__NR_statfs, 2, 0, proccloak_statfs_after, 0);
-    if (ret != 0)
-        pr_warn("proccloak: hook statfs failed: %d\n", ret);
-    else
-        pr_info("proccloak: hooked statfs for system overlay/tmpfs takeover\n");
-
-    ret = hook_syscalln(__NR_getdents64, 3, 0, proccloak_getdents64_after, 0);
-    if (ret != 0)
-        pr_warn("proccloak: hook getdents64 failed: %d\n", ret);
-    else
-        pr_info("proccloak: hooked getdents64 for cacerts-added hiding\n");
+    if (kfunc_vfs_statfs != 0) {
+        ret = hook_wrap2(kfunc_vfs_statfs, proccloak_vfs_statfs_before,
+                         proccloak_vfs_statfs_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook vfs_statfs failed: %d\n", ret);
+            kfunc_vfs_statfs = 0;
+        } else {
+            pr_info("proccloak: hooked vfs_statfs for system overlay/tmpfs takeover\n");
+        }
+    } else {
+        pr_warn("proccloak: vfs_statfs not found\n");
+    }
 
     return 0;
 }
@@ -628,8 +653,11 @@ static long proccloak_exit(void *__user reserved)
         hook_unwrap(kfunc_show_vfsmnt, proccloak_line_before, proccloak_mount_after);
         kfunc_show_vfsmnt = 0;
     }
-    unhook_syscalln(__NR_statfs, 0, proccloak_statfs_after);
-    unhook_syscalln(__NR_getdents64, 0, proccloak_getdents64_after);
+    if (kfunc_vfs_statfs != 0) {
+        hook_unwrap(kfunc_vfs_statfs, proccloak_vfs_statfs_before,
+                    proccloak_vfs_statfs_after);
+        kfunc_vfs_statfs = 0;
+    }
     pr_info("proccloak: unloaded\n");
     return 0;
 }
