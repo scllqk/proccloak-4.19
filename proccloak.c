@@ -23,7 +23,6 @@
 #include <linux/mm_types.h>
 #include <linux/fs.h>
 #include <linux/dcache.h>
-#include <linux/statfs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <syscall.h>
@@ -121,7 +120,8 @@ static void proccloak_statfs_after(hook_fargs2_t *args, void *udata)
     const char __user *upath;
     void __user *ubuf;
     char path[256];
-    struct statfs sfs;
+    unsigned long f_type;
+    unsigned long ext4_type = EXT4_SUPER_MAGIC;
 
     (void)udata;
     if (!is_target_app() || args->ret != 0)
@@ -135,13 +135,12 @@ static void proccloak_statfs_after(hook_fargs2_t *args, void *udata)
         return;
     if (!is_system_path(path))
         return;
-    if (kfunc_copy_from_user(&sfs, ubuf, sizeof(sfs)) != 0)
+    if (kfunc_copy_from_user(&f_type, ubuf, sizeof(f_type)) != 0)
         return;
-    if ((unsigned int)sfs.f_type != 0x794c7630U &&
-        (unsigned int)sfs.f_type != 0x01021994U)
+    if ((unsigned int)f_type != 0x794c7630U &&
+        (unsigned int)f_type != 0x01021994U)
         return;
-    sfs.f_type = EXT4_SUPER_MAGIC;
-    compat_copy_to_user(ubuf, &sfs, sizeof(sfs));
+    compat_copy_to_user(ubuf, &ext4_type, sizeof(ext4_type));
 }
 
 static void proccloak_getdents64_after(hook_fargs3_t *args, void *udata)
