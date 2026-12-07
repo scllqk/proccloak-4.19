@@ -43,8 +43,6 @@ typedef struct proccloak_seq_file {
 static int target_tgid;
 static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
-static void *kfunc_tcp4_seq_show;
-static void *kfunc_tcp6_seq_show;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
@@ -147,52 +145,6 @@ static int line_is_frida_artifact(const char *line)
         return 1;
 
     return 0;
-}
-
-static int line_is_net_artifact(const char *line)
-{
-    /* The control server listens on 33334 = 0x8236. */
-    return has_token(line, ":8236");
-}
-
-static void proccloak_net_before(hook_fargs2_t *args, void *udata)
-{
-    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
-    (void)udata;
-
-    if (m != 0)
-        args->local.data0 = m->count;
-}
-
-static void proccloak_net_after(hook_fargs2_t *args, void *udata)
-{
-    proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
-    unsigned long start;
-    unsigned long end;
-    unsigned long len;
-    char *line;
-    (void)udata;
-
-    if (m == 0 || !is_target_process())
-        return;
-    if (kfunc_vmalloc == 0 || kfunc_vfree == 0)
-        return;
-
-    start = (unsigned long)args->local.data0;
-    end = m->count;
-    if (end <= start)
-        return;
-
-    len = end - start;
-    line = (char *)kfunc_vmalloc(len + 1);
-    if (line == 0)
-        return;
-
-    memcpy(line, m->buf + start, len);
-    line[len] = 0;
-    if (line_is_net_artifact(line))
-        m->count = start;
-    kfunc_vfree(line);
 }
 
 static void proccloak_line_before(hook_fargs2_t *args, void *udata)
@@ -330,34 +282,6 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_smap not found\n");
     }
 
-    kfunc_tcp4_seq_show = (void *)kallsyms_lookup_name("tcp4_seq_show");
-    if (kfunc_tcp4_seq_show != 0) {
-        ret = hook_wrap2(kfunc_tcp4_seq_show, proccloak_net_before,
-                         proccloak_net_after, 0);
-        if (ret != 0) {
-            pr_warn("proccloak: hook tcp4_seq_show failed: %d\n", ret);
-            kfunc_tcp4_seq_show = 0;
-        } else {
-            pr_info("proccloak: hooked tcp4_seq_show target=%d\n", target_tgid);
-        }
-    } else {
-        pr_warn("proccloak: tcp4_seq_show not found\n");
-    }
-
-    kfunc_tcp6_seq_show = (void *)kallsyms_lookup_name("tcp6_seq_show");
-    if (kfunc_tcp6_seq_show != 0) {
-        ret = hook_wrap2(kfunc_tcp6_seq_show, proccloak_net_before,
-                         proccloak_net_after, 0);
-        if (ret != 0) {
-            pr_warn("proccloak: hook tcp6_seq_show failed: %d\n", ret);
-            kfunc_tcp6_seq_show = 0;
-        } else {
-            pr_info("proccloak: hooked tcp6_seq_show target=%d\n", target_tgid);
-        }
-    } else {
-        pr_warn("proccloak: tcp6_seq_show not found\n");
-    }
-
     return 0;
 }
 
@@ -380,14 +304,6 @@ static long proccloak_exit(void *__user reserved)
     if (kfunc_show_smap != 0) {
         hook_unwrap(kfunc_show_smap, proccloak_smap_before, proccloak_smap_after);
         kfunc_show_smap = 0;
-    }
-    if (kfunc_tcp4_seq_show != 0) {
-        hook_unwrap(kfunc_tcp4_seq_show, proccloak_net_before, proccloak_net_after);
-        kfunc_tcp4_seq_show = 0;
-    }
-    if (kfunc_tcp6_seq_show != 0) {
-        hook_unwrap(kfunc_tcp6_seq_show, proccloak_net_before, proccloak_net_after);
-        kfunc_tcp6_seq_show = 0;
     }
     pr_info("proccloak: unloaded\n");
     return 0;
