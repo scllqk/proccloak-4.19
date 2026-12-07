@@ -63,6 +63,7 @@ static unsigned long (*kfunc_copy_from_user)(void *to, const void __user *from,
 static void *(*kfunc_fget)(unsigned int fd);
 static void (*kfunc_fput)(void *file);
 static char *(*kfunc_d_path)(const void *path, char *buf, int buflen);
+static void (*kfunc_get_task_comm)(char *buf, void *task);
 
 #ifndef EXT4_SUPER_MAGIC
 #define EXT4_SUPER_MAGIC 0xEF53
@@ -82,8 +83,11 @@ struct proccloak_dirent64 {
 
 static int is_target_app(void)
 {
-    const char *comm = current->comm;
+    char comm[16];
 
+    if (kfunc_get_task_comm == 0)
+        return 0;
+    kfunc_get_task_comm(comm, (void *)current);
     return strstr(comm, "kenginesdk") != 0 ||
            strstr(comm, "riskengine") != 0;
 }
@@ -515,9 +519,11 @@ static long proccloak_init(const char *args, const char *event, void *__user res
     kfunc_fput = (void (*)(void *))kallsyms_lookup_name("fput");
     kfunc_d_path = (char *(*)(const void *, char *, int))
         kallsyms_lookup_name("d_path");
-    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px d_path=%px\n",
+    kfunc_get_task_comm = (void (*)(char *, void *))
+        kallsyms_lookup_name("get_task_comm");
+    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px d_path=%px comm=%px\n",
             kfunc_kmalloc, kfunc_kfree, kfunc_copy_from_user,
-            kfunc_fget, kfunc_fput, kfunc_d_path);
+            kfunc_fget, kfunc_fput, kfunc_d_path, kfunc_get_task_comm);
 
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
     if (kfunc_show_map_vma != 0) {
