@@ -21,6 +21,13 @@
 #include <linux/string.h>
 #include <linux/sched.h>
 #include <linux/mm_types.h>
+#include <linux/fs.h>
+#include <linux/dcache.h>
+#include <linux/statfs.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <syscall.h>
+#include <uapi/asm-generic/unistd.h>
 #include <asm/current.h>
 #include <hook.h>
 #include <ksyms.h>
@@ -28,10 +35,10 @@
 #include <linux/kallsyms.h>
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.2");
+KPM_VERSION("0.2.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
-KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
+KPM_DESCRIPTION("Target-scoped maps/mount/CA/overlay sanitizer for Frida artifacts");
 
 typedef struct proccloak_seq_file {
     char *buf;
@@ -48,6 +55,155 @@ static void *kfunc_show_vfsmnt;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
+
+/* Environment cloak (target-app scoped). */
+static void *(*kfunc_kmalloc)(unsigned long size, unsigned int flags);
+static void (*kfunc_kfree)(const void *ptr);
+static unsigned long (*kfunc_copy_from_user)(void *to, const void __user *from,
+                                             unsigned long n);
+static void *(*kfunc_fget)(unsigned int fd);
+static void (*kfunc_fput)(void *file);
+static char *(*kfunc_d_path)(const void *path, char *buf, int buflen);
+
+#ifndef EXT4_SUPER_MAGIC
+#define EXT4_SUPER_MAGIC 0xEF53
+#endif
+
+#ifndef __NR_statfs
+#define __NR_statfs 43
+#endif
+
+struct proccloak_dirent64 {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+static int is_target_app(void)
+{
+    const char *comm = current->comm;
+
+    return strstr(comm, "kenginesdk") != 0 ||
+           strstr(comm, "riskengine") != 0;
+}
+
+static int is_system_path(const char *path)
+{
+    return !strncmp(path, "/system", 7) ||
+           !strncmp(path, "/vendor", 7) ||
+           !strncmp(path, "/product", 8);
+}
+
+static int is_ca_dir_fd(unsigned int fd)
+{
+    char path[256];
+    char *p;
+    void *file;
+
+    if (kfunc_fget == 0 || kfunc_fput == 0 || kfunc_d_path == 0)
+        return 0;
+    file = kfunc_fget(fd);
+    if (file == 0)
+        return 0;
+    p = kfunc_d_path((char *)file + 16 /* struct file::f_path, 4.19 */,
+                     path, sizeof(path));
+    kfunc_fput(file);
+    if (p == 0)
+        return 0;
+    return strstr(p, "/cacerts-added") != 0 &&
+           strstr(p, "/system/etc/security/cacerts") == 0;
+}
+
+static void proccloak_statfs_after(hook_fargs2_t *args, void *udata)
+{
+    const char __user *upath;
+    void __user *ubuf;
+    char path[256];
+    struct statfs sfs;
+
+    (void)udata;
+    if (!is_target_app() || args->ret != 0)
+        return;
+    if (kfunc_copy_from_user == 0)
+        return;
+
+    upath = (const char __user *)syscall_argn(args, 0);
+    ubuf = (void __user *)syscall_argn(args, 1);
+    if (compat_strncpy_from_user(path, upath, sizeof(path)) <= 0)
+        return;
+    if (!is_system_path(path))
+        return;
+    if (kfunc_copy_from_user(&sfs, ubuf, sizeof(sfs)) != 0)
+        return;
+    if ((unsigned int)sfs.f_type != 0x794c7630U &&
+        (unsigned int)sfs.f_type != 0x01021994U)
+        return;
+    sfs.f_type = EXT4_SUPER_MAGIC;
+    compat_copy_to_user(ubuf, &sfs, sizeof(sfs));
+}
+
+static void proccloak_getdents64_after(hook_fargs3_t *args, void *udata)
+{
+    long ret;
+    unsigned int fd;
+    char __user *ubuf;
+    char *kbuf;
+    char *src;
+    char *end;
+    char *dst;
+    long new_ret;
+
+    (void)udata;
+    if (!is_target_app() || args->ret <= 0)
+        return;
+    if (kfunc_kmalloc == 0 || kfunc_kfree == 0 ||
+        kfunc_copy_from_user == 0)
+        return;
+
+    ret = (long)args->ret;
+    if (ret > 256 * 1024)
+        return;
+    fd = (unsigned int)syscall_argn(args, 0);
+    if (!is_ca_dir_fd(fd))
+        return;
+
+    ubuf = (char __user *)syscall_argn(args, 1);
+    kbuf = (char *)kfunc_kmalloc((unsigned long)ret, 0xcc0);
+    if (kbuf == 0)
+        return;
+    if (kfunc_copy_from_user(kbuf, ubuf, (unsigned long)ret) != 0) {
+        kfunc_kfree(kbuf);
+        return;
+    }
+
+    src = kbuf;
+    end = kbuf + ret;
+    dst = kbuf;
+    new_ret = 0;
+    while (src < end) {
+        struct proccloak_dirent64 *d = (struct proccloak_dirent64 *)src;
+        unsigned short reclen = d->d_reclen;
+
+        if (reclen == 0 || src + reclen > end)
+            break;
+        /* Keep "." and ".."; all CA files disappear. */
+        if (d->d_name[0] != '.') {
+            if (dst != src)
+                memmove(dst, src, reclen);
+            dst += reclen;
+            new_ret += reclen;
+        }
+        src += reclen;
+    }
+
+    if (new_ret != ret) {
+        if (new_ret == 0 || compat_copy_to_user(ubuf, kbuf, new_ret) == new_ret)
+            args->ret = new_ret;
+    }
+    kfunc_kfree(kbuf);
+}
 
 static int parse_pid(const char *args)
 {
@@ -108,13 +264,6 @@ static int line_is_frida_artifact(const char *line)
          has_token(line, "/com.sukisu.ultra") ||
          has_token(line, "/zygisk_core/manager.apk") ||
          has_token(line, "/onyxzygisk/manager.apk")))
-        return 1;
-
-    /* libdl is Frida's own resolver trampoline.  After a Java.perform the
-     * bridge patches libdl .text, and RiskEngine hashes that page even though
-     * wxshadow keeps the clean page.  Hide the whole libdl mapping for the
-     * target so inspect_library_exports() has no base map to hash. */
-    if (has_token(line, "/libdl.so"))
         return 1;
 
     if (!has_token(line, " rwxp "))
@@ -346,6 +495,31 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         return -1;
     }
 
+    kfunc_kmalloc = (void *(*)(unsigned long, unsigned int))
+        kallsyms_lookup_name("kmalloc");
+    if (kfunc_kmalloc == 0)
+        kfunc_kmalloc = (void *(*)(unsigned long, unsigned int))
+            kallsyms_lookup_name("__kmalloc");
+    kfunc_kfree = (void (*)(const void *))kallsyms_lookup_name("kfree");
+    kfunc_copy_from_user = (unsigned long (*)(void *, const void __user *,
+                                              unsigned long))
+        kallsyms_lookup_name("_copy_from_user");
+    if (kfunc_copy_from_user == 0)
+        kfunc_copy_from_user = (unsigned long (*)(void *, const void __user *,
+                                                  unsigned long))
+            kallsyms_lookup_name("copy_from_user");
+    if (kfunc_copy_from_user == 0)
+        kfunc_copy_from_user = (unsigned long (*)(void *, const void __user *,
+                                                  unsigned long))
+            kallsyms_lookup_name("__arch_copy_from_user");
+    kfunc_fget = (void *(*)(unsigned int))kallsyms_lookup_name("fget");
+    kfunc_fput = (void (*)(void *))kallsyms_lookup_name("fput");
+    kfunc_d_path = (char *(*)(const void *, char *, int))
+        kallsyms_lookup_name("d_path");
+    pr_info("proccloak: env symbols kmalloc=%px kfree=%px copy_from_user=%px fget=%px fput=%px d_path=%px\n",
+            kfunc_kmalloc, kfunc_kfree, kfunc_copy_from_user,
+            kfunc_fget, kfunc_fput, kfunc_d_path);
+
     kfunc_show_map_vma = (void *)kallsyms_lookup_name("show_map_vma");
     if (kfunc_show_map_vma != 0) {
         ret = hook_wrap2(kfunc_show_map_vma, proccloak_map_before,
@@ -402,6 +576,18 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_vfsmnt not found\n");
     }
 
+    ret = hook_syscalln(__NR_statfs, 2, 0, proccloak_statfs_after, 0);
+    if (ret != 0)
+        pr_warn("proccloak: hook statfs failed: %d\n", ret);
+    else
+        pr_info("proccloak: hooked statfs for system overlay/tmpfs takeover\n");
+
+    ret = hook_syscalln(__NR_getdents64, 3, 0, proccloak_getdents64_after, 0);
+    if (ret != 0)
+        pr_warn("proccloak: hook getdents64 failed: %d\n", ret);
+    else
+        pr_info("proccloak: hooked getdents64 for cacerts-added hiding\n");
+
     return 0;
 }
 
@@ -433,6 +619,8 @@ static long proccloak_exit(void *__user reserved)
         hook_unwrap(kfunc_show_vfsmnt, proccloak_line_before, proccloak_mount_after);
         kfunc_show_vfsmnt = 0;
     }
+    unhook_syscalln(__NR_statfs, 0, proccloak_statfs_after);
+    unhook_syscalln(__NR_getdents64, 0, proccloak_getdents64_after);
     pr_info("proccloak: unloaded\n");
     return 0;
 }
