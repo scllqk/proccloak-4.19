@@ -28,7 +28,7 @@
 #include <linux/kallsyms.h>
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.0");
+KPM_VERSION("0.1.1");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -100,6 +100,14 @@ static int line_is_frida_artifact(const char *line)
     if (has_token(line, "/memfd:") &&
         !has_token(line, "jit-cache") &&
         !has_token(line, "jit-zygote-cache"))
+        return 1;
+
+    /* Root-manager / Zygisk manager APKs mapped into the target process. */
+    if (has_token(line, ".apk") &&
+        (has_token(line, "/com.resukisu.resukisu") ||
+         has_token(line, "/com.sukisu.ultra") ||
+         has_token(line, "/zygisk_core/manager.apk") ||
+         has_token(line, "/onyxzygisk/manager.apk")))
         return 1;
 
     if (!has_token(line, " rwxp "))
