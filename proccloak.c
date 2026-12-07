@@ -28,7 +28,7 @@
 #include <linux/kallsyms.h>
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.1");
+KPM_VERSION("0.1.2");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -108,6 +108,13 @@ static int line_is_frida_artifact(const char *line)
          has_token(line, "/com.sukisu.ultra") ||
          has_token(line, "/zygisk_core/manager.apk") ||
          has_token(line, "/onyxzygisk/manager.apk")))
+        return 1;
+
+    /* libdl is Frida's own resolver trampoline.  After a Java.perform the
+     * bridge patches libdl .text, and RiskEngine hashes that page even though
+     * wxshadow keeps the clean page.  Hide the whole libdl mapping for the
+     * target so inspect_library_exports() has no base map to hash. */
+    if (has_token(line, "/libdl.so"))
         return 1;
 
     if (!has_token(line, " rwxp "))
