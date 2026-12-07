@@ -147,6 +147,29 @@ static int line_is_frida_artifact(const char *line)
     return 0;
 }
 
+static int line_is_named_wx_split(const char *line)
+{
+    /* Keep named rwxp entries, but report them as r-xp.  Deleting the line
+     * leaves a maps hole; a Java hook entry point or a PLT/GOT target that
+     * lands on the hidden page then looks unmapped.  Relabeling preserves the
+     * range while removing the W+X signature. Anonymous rwxp has no path and
+     * is left alone. */
+    if (!has_token(line, " rwxp "))
+        return 0;
+    if (has_token(line, "/memfd:"))
+        return 0;
+    return has_token(line, " /");
+}
+
+static void rewrite_wx_permissions(proccloak_seq_file *m, unsigned long start,
+                                   const char *line)
+{
+    const char *p = strstr(line, " rwxp ");
+
+    if (p != 0)
+        memcpy(m->buf + start + (p - line) + 1, "r-xp", 4);
+}
+
 static void proccloak_line_before(hook_fargs2_t *args, void *udata)
 {
     proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
@@ -182,8 +205,11 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
 
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    if (line_is_frida_artifact(line))
+    if (line_is_named_wx_split(line)) {
+        rewrite_wx_permissions(m, start, line);
+    } else if (line_is_frida_artifact(line)) {
         m->count = start;
+    }
     kfunc_vfree(line);
 }
 
@@ -232,8 +258,11 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
 
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    if (line_is_frida_artifact(line))
+    if (line_is_named_wx_split(line)) {
+        rewrite_wx_permissions(m, start, line);
+    } else if (line_is_frida_artifact(line)) {
         m->count = start;
+    }
     kfunc_vfree(line);
 }
 
