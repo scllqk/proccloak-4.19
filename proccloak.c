@@ -47,7 +47,7 @@ typedef struct proccloak_k_sigaction {
 } proccloak_k_sigaction;
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.3");
+KPM_VERSION("0.1.4");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -269,6 +269,12 @@ static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
     (void)udata;
 
     args->local.data0 = 0;
+    /* Unlike the map hooks, this is a global kernel hook on a hot path
+     * (every process on the device).  target_tgid == 0 means "all" for
+     * filtering, but rewriting another process's signal queries breaks
+     * system_server -- only act when one tgid is explicitly targeted. */
+    if (target_tgid <= 0)
+        return;
     if (!is_target_process() || act != 0 || oact == 0)
         return;
     if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGBUS &&
