@@ -27,8 +27,28 @@
 #include <kputils.h>
 #include <linux/kallsyms.h>
 
+/*
+ * Signals whose kernel handler is Frida's gum-exceptor in the injected
+ * process.  A raw rt_sigaction() query (inline svc, bypassing libc and
+ * libsigchain) returns that handler, which lives in a memfd:jit-cache
+ * mapping -- a direct fingerprint.  Queries are rewritten to SIG_DFL.
+ */
+#define PROCCLOAK_SIGILL  4
+#define PROCCLOAK_SIGTRAP 5
+#define PROCCLOAK_SIGBUS  7
+#define PROCCLOAK_SIGSEGV 11
+#define PROCCLOAK_SIGSYS  31
+
+/* struct sigaction as copied out by rt_sigaction (handler first). */
+typedef struct proccloak_k_sigaction {
+    void *handler;
+    unsigned long flags;
+    void *restorer;
+    unsigned long mask;
+} proccloak_k_sigaction;
+
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.1");
+KPM_VERSION("0.1.2");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -43,6 +63,7 @@ typedef struct proccloak_seq_file {
 static int target_tgid;
 static void *kfunc_show_map_vma;
 static void *kfunc_show_smap;
+static void *kfunc_do_sigaction;
 static void *kfunc_show_mountinfo;
 static void *kfunc_show_vfsmnt;
 static void *(*kfunc_vmalloc)(unsigned long size);
@@ -233,6 +254,45 @@ static void proccloak_map_after(hook_fargs2_t *args, void *udata)
     proccloak_line_after(args, udata);
 }
 
+/*
+ * do_sigaction(int sig, struct k_sigaction *act, struct k_sigaction *oact)
+ *
+ * A query (act == NULL, oact != NULL) copies the real kernel handler into
+ * oact.  For the signals Frida's exception handler took over, rewrite the
+ * copy to SIG_DFL so a raw svc query cannot see a memfd-backed handler.
+ * The installed action itself is never touched.
+ */
+static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
+{
+    int sig = (int) args->arg0;
+    unsigned long act = (unsigned long) args->arg1;
+    unsigned long oact = (unsigned long) args->arg2;
+    (void)udata;
+
+    args->local.data0 = 0;
+    if (!is_target_process() || act != 0 || oact == 0)
+        return;
+    if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGTRAP &&
+        sig != PROCCLOAK_SIGBUS && sig != PROCCLOAK_SIGSEGV &&
+        sig != PROCCLOAK_SIGSYS)
+        return;
+    args->local.data0 = oact;
+}
+
+static void proccloak_sigaction_after(hook_fargs3_t *args, void *udata)
+{
+    proccloak_k_sigaction *oact =
+        (proccloak_k_sigaction *) args->local.data0;
+    (void)udata;
+
+    if (oact == 0)
+        return;
+    oact->handler = 0;
+    oact->flags = 0;
+    oact->restorer = 0;
+    oact->mask = 0;
+}
+
 static void proccloak_smap_before(hook_fargs3_t *args, void *udata)
 {
     proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
@@ -353,6 +413,20 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: show_map_vma not found\n");
     }
 
+    kfunc_do_sigaction = (void *)kallsyms_lookup_name("do_sigaction");
+    if (kfunc_do_sigaction != 0) {
+        ret = hook_wrap3(kfunc_do_sigaction, proccloak_sigaction_before,
+                         proccloak_sigaction_after, 0);
+        if (ret != 0) {
+            pr_warn("proccloak: hook do_sigaction failed: %d\n", ret);
+            kfunc_do_sigaction = 0;
+        } else {
+            pr_info("proccloak: hooked do_sigaction target=%d\n", target_tgid);
+        }
+    } else {
+        pr_warn("proccloak: do_sigaction not found\n");
+    }
+
     kfunc_show_smap = (void *)kallsyms_lookup_name("show_smap");
     if (kfunc_show_smap != 0) {
         ret = hook_wrap3(kfunc_show_smap, proccloak_smap_before,
@@ -417,6 +491,10 @@ static long proccloak_exit(void *__user reserved)
     if (kfunc_show_smap != 0) {
         hook_unwrap(kfunc_show_smap, proccloak_smap_before, proccloak_smap_after);
         kfunc_show_smap = 0;
+    }
+    if (kfunc_do_sigaction != 0) {
+        hook_unwrap(kfunc_do_sigaction, proccloak_sigaction_before, proccloak_sigaction_after);
+        kfunc_do_sigaction = 0;
     }
     if (kfunc_show_mountinfo != 0) {
         hook_unwrap(kfunc_show_mountinfo, proccloak_line_before, proccloak_mount_after);
