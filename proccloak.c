@@ -34,7 +34,6 @@
  * mapping -- a direct fingerprint.  Queries are rewritten to SIG_DFL.
  */
 #define PROCCLOAK_SIGILL  4
-#define PROCCLOAK_SIGTRAP 5
 #define PROCCLOAK_SIGBUS  7
 #define PROCCLOAK_SIGSEGV 11
 #define PROCCLOAK_SIGSYS  31
@@ -48,7 +47,7 @@ typedef struct proccloak_k_sigaction {
 } proccloak_k_sigaction;
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.2");
+KPM_VERSION("0.1.3");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -272,9 +271,8 @@ static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
     args->local.data0 = 0;
     if (!is_target_process() || act != 0 || oact == 0)
         return;
-    if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGTRAP &&
-        sig != PROCCLOAK_SIGBUS && sig != PROCCLOAK_SIGSEGV &&
-        sig != PROCCLOAK_SIGSYS)
+    if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGBUS &&
+        sig != PROCCLOAK_SIGSEGV && sig != PROCCLOAK_SIGSYS)
         return;
     args->local.data0 = oact;
 }
