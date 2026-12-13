@@ -114,12 +114,40 @@ static int has_offset(const char *line, const char *needle)
     return strstr(line, needle) != 0;
 }
 
+/*
+ * Header layout: "<range> rwxp <offset> ...", so the space after the range is
+ * followed by the four perms characters.  ART maps its jit caches
+ * MAP_SHARED (perms[3] == 's'); the injected agent is a MAP_PRIVATE ELF
+ * carrying the very same label.
+ */
+static int memfd_private_nonexec(const char *line)
+{
+    const char *p = strchr(line, ' ');
+
+    if (p == 0 || p[1] == 0 || p[2] == 0 || p[3] == 0 || p[4] == 0)
+        return 0;
+
+    return p[3] != 'x' && p[4] == 'p';
+}
+
 static int line_is_frida_artifact(const char *line)
 {
-    /* Agent memfd: keep ART jit caches visible. */
+    /* Any other memfd name is ours; ART's two jit caches are not. */
     if (has_token(line, "/memfd:") &&
         !has_token(line, "jit-cache") &&
         !has_token(line, "jit-zygote-cache"))
+        return 1;
+
+    /*
+     * The agent rides in a memfd deliberately labelled jit-cache, but it is
+     * MAP_PRIVATE whereas ART's are MAP_SHARED.  Drop the private non-exec
+     * segments (the ELF header page and the data segment) so an in-process
+     * scanner cannot match "memfd + private + ELF", while keeping r-xp
+     * visible so that trampoline pointers never resolve to a maps hole.
+     */
+    if (has_token(line, "/memfd:") &&
+        (has_token(line, "jit-cache") || has_token(line, "jit-zygote-cache")) &&
+        memfd_private_nonexec(line))
         return 1;
 
     /* Root-manager / Zygisk manager APKs mapped into the target process. */
