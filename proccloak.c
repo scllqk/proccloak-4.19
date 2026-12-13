@@ -130,6 +130,17 @@ static int __attribute__((unused)) memfd_private_nonexec(const char *line)
     return p[3] != 'x' && p[4] == 'p';
 }
 
+/* perms[3] == 'p' means MAP_PRIVATE; ART's jit caches are MAP_SHARED. */
+static int memfd_private(const char *line)
+{
+    const char *p = strchr(line, ' ');
+
+    if (p == 0 || p[1] == 0 || p[2] == 0 || p[3] == 0 || p[4] == 0)
+        return 0;
+
+    return p[4] == 'p';
+}
+
 static int line_is_frida_artifact(const char *line)
 {
     /* Any other memfd name is ours; ART's two jit caches are not. */
@@ -140,13 +151,14 @@ static int line_is_frida_artifact(const char *line)
 
     /*
      * The agent rides in a memfd deliberately labelled jit-cache, but it is
-     * MAP_PRIVATE whereas ART's are MAP_SHARED.  Drop every jit-cache line,
-     * including r-xp: in-process scanners group memfd maps and only need one
-     * private exec segment at offset 0 to read the ELF magic and flag us.
-     * Hiding only the data segments leaves that exec segment visible, so the
-     * whole label has to go for the target.
+     * MAP_PRIVATE whereas ART's are MAP_SHARED.  Drop the private jit-cache
+     * lines (perms[3] == 'p'), including r-xp: in-process scanners group memfd
+     * maps and only need one private exec segment at offset 0 to read the ELF
+     * magic and flag us.  ART's shared jit-cache stays visible so the address
+     * space has no unexplained resident holes for mincore() to find.
      */
-    if (has_token(line, "/memfd:") && has_token(line, "jit-cache"))
+    if (has_token(line, "/memfd:") && has_token(line, "jit-cache") &&
+        memfd_private(line))
         return 1;
 
 
