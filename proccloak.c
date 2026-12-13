@@ -282,13 +282,29 @@ static void write_hex12(char *p, unsigned long v)
  * Deleting a line leaves a hole in the address space.  The pages are still
  * mapped, so mincore() over the hole reports them resident and a probe learns
  * "there is a mapping the file does not describe" without ever seeing our
- * name.  Extend the previous line over the hidden range when the two ranges
- * are contiguous; the result claims exactly the address space the kernel has,
- * and a PROT_NONE ancestor makes the extension look like an ordinary guard.
- * When they are not contiguous we leave the hole alone rather than advertise a
- * mapping that does not exist (mincore would then return -ENOMEM and the lie
- * would be visible).
+ * name.  Rewrite the line in place into an anonymous PROT_NONE guard of the
+ * same range: the address space stays continuous, mincore() sees a guard VMA
+ * (not resident), and the memfd name is gone.
  */
+static void rewrite_hidden_to_guard(proccloak_seq_file *m, unsigned long start,
+                                    unsigned long len)
+{
+    char *line = m->buf + start;
+    unsigned long i;
+    static const char guard[] = " ---p 00000000 00:00 0";
+    unsigned long glen = sizeof (guard) - 1;
+
+    if (len < 25 + glen)
+        return;
+
+    memcpy(line + 25, guard, glen);
+    for (i = 25 + glen; i < len; i++) {
+        if (line[i] == '\n')
+            break;
+        line[i] = ' ';
+    }
+}
+
 static void merge_hidden_range(proccloak_seq_file *m, unsigned long start,
                                const char *line)
 {
@@ -361,8 +377,7 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
     if (line_is_named_wx_split(line)) {
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
-        merge_hidden_range(m, start, line);
-        m->count = start;
+        rewrite_hidden_to_guard(m, start, len);
     }
     kfunc_vfree(line);
 }
