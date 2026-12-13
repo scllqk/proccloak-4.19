@@ -228,6 +228,89 @@ static void rewrite_wx_permissions(proccloak_seq_file *m, unsigned long start,
         memcpy(m->buf + start + (p - line) + 1, "r-xp", 4);
 }
 
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+
+static int parse_hex64(const char *p, unsigned long *out)
+{
+    unsigned long v = 0;
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        int d = hex_value(p[i]);
+
+        if (d < 0)
+            break;
+        v = (v << 4) | (unsigned long)d;
+    }
+    if (i == 0)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+static void write_hex12(char *p, unsigned long v)
+{
+    static const char digits[] = "0123456789abcdef";
+    int i;
+
+    for (i = 11; i >= 0; i--) {
+        p[i] = digits[v & 0xf];
+        v >>= 4;
+    }
+}
+
+/*
+ * Deleting a line leaves a hole in the address space.  The pages are still
+ * mapped, so mincore() over the hole reports them resident and a probe learns
+ * "there is a mapping the file does not describe" without ever seeing our
+ * name.  Extend the previous line over the hidden range when the two ranges
+ * are contiguous; the result claims exactly the address space the kernel has,
+ * and a PROT_NONE ancestor makes the extension look like an ordinary guard.
+ * When they are not contiguous we leave the hole alone rather than advertise a
+ * mapping that does not exist (mincore would then return -ENOMEM and the lie
+ * would be visible).
+ */
+static void merge_hidden_range(proccloak_seq_file *m, unsigned long start,
+                               const char *line)
+{
+    unsigned long del_start, del_end, prev_start, prev_end, q;
+    const char *dash;
+
+    if (start == 0 || m->count < start)
+        return;
+    if (!parse_hex64(line, &del_start))
+        return;
+    dash = strchr(line, '-');
+    if (dash == 0 || !parse_hex64(dash + 1, &del_end))
+        return;
+
+    prev_start = start;
+    while (prev_start > 0 && m->buf[prev_start - 1] != '\n')
+        prev_start--;
+
+    if (prev_start + 25 > start)
+        return;
+    q = prev_start;
+    while (q < prev_start + 13 && m->buf[q] != '-')
+        q++;
+    if (q >= prev_start + 13 || m->buf[q] != '-' || q + 13 > start)
+        return;
+    if (!parse_hex64(m->buf + q + 1, &prev_end))
+        return;
+
+    if (prev_end != del_start)
+        return;
+
+    write_hex12(m->buf + q + 1, del_end);
+}
+
 static void proccloak_line_before(hook_fargs2_t *args, void *udata)
 {
     proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
@@ -266,6 +349,7 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
     if (line_is_named_wx_split(line)) {
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
+        merge_hidden_range(m, start, line);
         m->count = start;
     }
     kfunc_vfree(line);
@@ -363,6 +447,7 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
     if (line_is_named_wx_split(line)) {
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
+        merge_hidden_range(m, start, line);
         m->count = start;
     }
     kfunc_vfree(line);
