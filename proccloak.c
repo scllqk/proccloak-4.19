@@ -47,7 +47,7 @@ typedef struct proccloak_k_sigaction {
 } proccloak_k_sigaction;
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.5");
+KPM_VERSION("0.1.4");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -68,10 +68,6 @@ static void *kfunc_show_vfsmnt;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
-static void *kfunc_sys_mincore;
-static struct vm_area_struct *(*kfunc_find_vma)(struct mm_struct *mm,
-                                                unsigned long addr);
-static long (*kfunc_copy_to_user)(void *to, const void *from, unsigned long n);
 
 static int parse_pid(const char *args)
 {
@@ -440,65 +436,6 @@ static void proccloak_sigaction_after(hook_fargs3_t *args, void *udata)
     oact->mask = 0;
 }
 
-
-/*
- * mincore reports PTE-resident pages even when the shadow layer has mapped
- * them without a VMA.  A detector can therefore find agent pages by looking
- * for resident pages in maps holes.  For the target process only, clear the
- * resident bit of every page that has no covering VMA.
- */
-static void proccloak_mincore_before(hook_fargs1_t *args, void *udata)
-{
-    unsigned long *regs;
-    unsigned long start, len;
-    (void)udata;
-
-    args->local.data3 = 0;
-    if (!is_target_process() || kfunc_find_vma == 0 ||
-        kfunc_copy_to_user == 0)
-        return;
-    if (current == 0 || current->mm == 0 || args->arg0 == 0)
-        return;
-
-    /* __arm64_sys_mincore(pt_regs): x0=start, x1=len, x2=vec */
-    regs = (unsigned long *) args->arg0;
-    start = regs[0];
-    len = regs[1];
-    if (len == 0 || len > (4096 * 4096))   /* cap at 16 MB */
-        return;
-    if (regs[2] == 0)
-        return;
-
-    args->local.data0 = start;
-    args->local.data1 = len;
-    args->local.data2 = regs[2];
-    args->local.data3 = 1;
-}
-
-static void proccloak_mincore_after(hook_fargs1_t *args, void *udata)
-{
-    unsigned long start, len, i;
-    unsigned char __user *vec;
-    unsigned char zero = 0;
-    (void)udata;
-
-    if (args->local.data3 == 0 || (long) args->ret != 0)
-        return;
-    if (current == 0 || current->mm == 0)
-        return;
-
-    start = args->local.data0;
-    len = args->local.data1;
-    vec = (unsigned char __user *) args->local.data2;
-    for (i = 0; i < (len >> 12); i++) {
-        unsigned long addr = start + (i << 12);
-        struct vm_area_struct *vma = kfunc_find_vma(current->mm, addr);
-
-        if (vma == 0 || addr < vma->vm_start)
-            kfunc_copy_to_user(vec + i, &zero, 1);
-    }
-}
-
 static void proccloak_smap_before(hook_fargs3_t *args, void *udata)
 {
     proccloak_seq_file *m = (proccloak_seq_file *)args->arg0;
@@ -634,25 +571,6 @@ static long proccloak_init(const char *args, const char *event, void *__user res
         pr_warn("proccloak: do_sigaction not found\n");
     }
 
-    kfunc_find_vma = (struct vm_area_struct *(*)(struct mm_struct *, unsigned long))
-        kallsyms_lookup_name("find_vma");
-    kfunc_copy_to_user = (long (*)(void *, const void *, unsigned long))
-        kallsyms_lookup_name("copy_to_user");
-    kfunc_sys_mincore = (void *)kallsyms_lookup_name("__arm64_sys_mincore");
-    if (kfunc_sys_mincore != 0 && kfunc_find_vma != 0 &&
-        kfunc_copy_to_user != 0) {
-        ret = hook_wrap1(kfunc_sys_mincore, proccloak_mincore_before,
-                         proccloak_mincore_after, 0);
-        if (ret != 0) {
-            pr_warn("proccloak: hook mincore failed: %d\n", ret);
-            kfunc_sys_mincore = 0;
-        } else {
-            pr_info("proccloak: hooked mincore target=%d\n", target_tgid);
-        }
-    } else {
-        pr_warn("proccloak: mincore/find_vma/copy_to_user not found\n");
-    }
-
     kfunc_show_smap = (void *)kallsyms_lookup_name("show_smap");
     if (kfunc_show_smap != 0) {
         ret = hook_wrap3(kfunc_show_smap, proccloak_smap_before,
@@ -668,11 +586,6 @@ static long proccloak_init(const char *args, const char *event, void *__user res
     }
 
     kfunc_show_mountinfo = (void *)kallsyms_lookup_name("show_mountinfo");
-    if (kfunc_sys_mincore != 0) {
-        hook_unwrap(kfunc_sys_mincore, proccloak_mincore_before,
-                    proccloak_mincore_after);
-        kfunc_sys_mincore = 0;
-    }
     if (kfunc_show_mountinfo != 0) {
         ret = hook_wrap2(kfunc_show_mountinfo, proccloak_line_before,
                          proccloak_mount_after, 0);
