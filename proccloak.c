@@ -374,14 +374,6 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
 
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    {
-        static int dbg_lines = 0;
-        if (dbg_lines < 300 && (strstr(line, "/memfd:") != 0 ||
-                                strstr(line, " 00:00 0 ") != 0)) {
-            dbg_lines++;
-            pr_info("proccloak: mapline: %s\n", line);
-        }
-    }
     if (line_is_named_wx_split(line)) {
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
@@ -479,14 +471,6 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
 
     memcpy(line, m->buf + start, len);
     line[len] = 0;
-    {
-        static int dbg_lines = 0;
-        if (dbg_lines < 300 && (strstr(line, "/memfd:") != 0 ||
-                                strstr(line, " 00:00 0 ") != 0)) {
-            dbg_lines++;
-            pr_info("proccloak: mapline: %s\n", line);
-        }
-    }
     if (line_is_named_wx_split(line)) {
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
