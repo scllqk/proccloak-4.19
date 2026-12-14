@@ -423,7 +423,6 @@ static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
         sig != PROCCLOAK_SIGSYS)
         return;
     args->local.data0 = oact;
-    args->local.data1 = (unsigned long) sig;
 }
 
 static void proccloak_sigaction_after(hook_fargs3_t *args, void *udata)
@@ -436,8 +435,6 @@ static void proccloak_sigaction_after(hook_fargs3_t *args, void *udata)
 
     if (oact == 0)
         return;
-    pr_info("proccloak: sigaction after sig=%lu oact=%px copy=%px\n",
-            args->local.data1, oact, kfunc_copy_to_user);
     /* oact is a userspace buffer.  Direct stores fault under PAN on arm64,
      * so the copy must go through copy_to_user(). */
     if (kfunc_copy_to_user != 0)
