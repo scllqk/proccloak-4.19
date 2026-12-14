@@ -376,11 +376,8 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
     line[len] = 0;
     {
         static int dbg_lines = 0;
-        unsigned long dbg_addr = 0;
-        parse_hex64(line, &dbg_addr);
-        if (dbg_lines < 2000 && dbg_addr >= 0x7900000000UL &&
-            (strstr(line, "/memfd:") != 0 ||
-             strstr(line, " 00:00 0 ") != 0)) {
+        if (dbg_lines < 300 && (strstr(line, "/memfd:") != 0 ||
+                                strstr(line, " 00:00 0 ") != 0)) {
             dbg_lines++;
             pr_info("proccloak: mapline: %s\n", line);
         }
@@ -484,11 +481,8 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
     line[len] = 0;
     {
         static int dbg_lines = 0;
-        unsigned long dbg_addr = 0;
-        parse_hex64(line, &dbg_addr);
-        if (dbg_lines < 2000 && dbg_addr >= 0x7900000000UL &&
-            (strstr(line, "/memfd:") != 0 ||
-             strstr(line, " 00:00 0 ") != 0)) {
+        if (dbg_lines < 300 && (strstr(line, "/memfd:") != 0 ||
+                                strstr(line, " 00:00 0 ") != 0)) {
             dbg_lines++;
             pr_info("proccloak: mapline: %s\n", line);
         }
