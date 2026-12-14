@@ -34,7 +34,6 @@
  * mapping -- a direct fingerprint.  Queries are rewritten to SIG_DFL.
  */
 #define PROCCLOAK_SIGILL  4
-#define PROCCLOAK_SIGTRAP 5
 #define PROCCLOAK_SIGBUS  7
 #define PROCCLOAK_SIGSEGV 11
 #define PROCCLOAK_SIGSYS  31
@@ -69,7 +68,6 @@ static void *kfunc_show_vfsmnt;
 static void *(*kfunc_vmalloc)(unsigned long size);
 static void (*kfunc_vfree)(void *addr);
 static int (*kfunc_task_pid_nr_ns)(void *task, int type, void *ns);
-static long (*kfunc_copy_to_user)(void *to, const void *from, unsigned long n);
 
 static int parse_pid(const char *args)
 {
@@ -418,9 +416,8 @@ static void proccloak_sigaction_before(hook_fargs3_t *args, void *udata)
         return;
     if (!is_target_process() || act != 0 || oact == 0)
         return;
-    if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGTRAP &&
-        sig != PROCCLOAK_SIGBUS && sig != PROCCLOAK_SIGSEGV &&
-        sig != PROCCLOAK_SIGSYS)
+    if (sig != PROCCLOAK_SIGILL && sig != PROCCLOAK_SIGBUS &&
+        sig != PROCCLOAK_SIGSEGV && sig != PROCCLOAK_SIGSYS)
         return;
     args->local.data0 = oact;
 }
@@ -431,20 +428,12 @@ static void proccloak_sigaction_after(hook_fargs3_t *args, void *udata)
         (proccloak_k_sigaction *) args->local.data0;
     (void)udata;
 
-    proccloak_k_sigaction zero = { 0 };
-
     if (oact == 0)
         return;
-    /* oact is a userspace buffer.  Direct stores fault under PAN on arm64,
-     * so the copy must go through copy_to_user(). */
-    if (kfunc_copy_to_user != 0)
-        kfunc_copy_to_user(oact, &zero, sizeof (zero));
-    else {
-        oact->handler = 0;
-        oact->flags = 0;
-        oact->restorer = 0;
-        oact->mask = 0;
-    }
+    oact->handler = 0;
+    oact->flags = 0;
+    oact->restorer = 0;
+    oact->mask = 0;
 }
 
 static void proccloak_smap_before(hook_fargs3_t *args, void *udata)
@@ -548,8 +537,6 @@ static long proccloak_init(const char *args, const char *event, void *__user res
     kfunc_vfree = (void (*)(void *))kallsyms_lookup_name("vfree");
     kfunc_task_pid_nr_ns = (int (*)(void *, int, void *))
         kallsyms_lookup_name("__task_pid_nr_ns");
-    kfunc_copy_to_user = (long (*)(void *, const void *, unsigned long))
-        kallsyms_lookup_name("copy_to_user");
     if (kfunc_vmalloc == 0 || kfunc_vfree == 0 ||
         kfunc_task_pid_nr_ns == 0) {
         pr_err("proccloak: vmalloc/vfree/__task_pid_nr_ns not found\n");
