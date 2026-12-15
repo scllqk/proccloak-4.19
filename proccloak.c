@@ -47,7 +47,7 @@ typedef struct proccloak_k_sigaction {
 } proccloak_k_sigaction;
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.4");
+KPM_VERSION("0.1.5");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -291,14 +291,21 @@ static void rewrite_hidden_to_guard(proccloak_seq_file *m, unsigned long start,
 {
     char *line = m->buf + start;
     unsigned long i;
-    static const char guard[] = " ---p 00000000 00:00 0";
+    unsigned long addr_start, addr_end;
+    static const char guard[] = "---p 00000000 00:00 0";
     unsigned long glen = sizeof (guard) - 1;
+    /* "<10 hex>-<10 hex> <4 perms>": perms begin at offset 22. */
+    const unsigned long perms_off = 22;
 
-    if (len < 25 + glen)
+    if (len < perms_off + glen)
+        return;
+    if (line[10] != '-' || line[21] != ' ')
+        return;
+    if (!parse_hex64(line, &addr_start) || !parse_hex64(line + 11, &addr_end))
         return;
 
-    memcpy(line + 25, guard, glen);
-    for (i = 25 + glen; i < len; i++) {
+    memcpy(line + perms_off, guard, glen);
+    for (i = perms_off + glen; i < len; i++) {
         if (line[i] == '\n')
             break;
         line[i] = ' ';
