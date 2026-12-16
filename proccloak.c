@@ -47,7 +47,7 @@ typedef struct proccloak_k_sigaction {
 } proccloak_k_sigaction;
 
 KPM_NAME("proccloak");
-KPM_VERSION("0.1.5");
+KPM_VERSION("0.1.6");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("scllqk");
 KPM_DESCRIPTION("Target-scoped maps/smaps sanitizer for Frida artifacts");
@@ -240,37 +240,6 @@ static void rewrite_wx_permissions(proccloak_seq_file *m, unsigned long start,
         memcpy(m->buf + start + (p - line) + 1, "r-xp", 4);
 }
 
-/* Java bridge leaves anonymous executable VMAs (00:00 0, inode 0, empty
- * pathname) behind after Java.perform().  Their origin is irrelevant to a
- * detector: it only reads the permission field.  Rewrite that field in place
- * to r--p so the line stays present and mincore sees no address hole, while
- * the live mapping keeps its real executable protection. */
-static int line_is_anon_exec(const char *line)
-{
-    const char *p;
-
-    if (!has_token(line, " r-xp "))
-        return 0;
-    if (!has_token(line, " 00:00 0 "))
-        return 0;
-    p = strchr(line, '/');
-    if (p != 0)
-        return 0;
-    if (strstr(line, "[vdso]") != 0)
-        return 0;
-    return 1;
-}
-
-static void rewrite_anon_exec_permissions(proccloak_seq_file *m,
-                                          unsigned long start,
-                                          const char *line)
-{
-    const char *p = strstr(line, " r-xp ");
-
-    if (p != 0)
-        memcpy(m->buf + start + (p - line) + 1, "r--p", 4);
-}
-
 static int hex_value(char c)
 {
     if (c >= '0' && c <= '9')
@@ -416,8 +385,6 @@ static void proccloak_line_after(hook_fargs2_t *args, void *udata)
         rewrite_wx_permissions(m, start, line);
     } else if (line_is_frida_artifact(line)) {
         rewrite_hidden_to_guard(m, start, len);
-    } else if (line_is_anon_exec(line)) {
-        rewrite_anon_exec_permissions(m, start, line);
     }
     kfunc_vfree(line);
 }
@@ -516,8 +483,6 @@ static void proccloak_smap_after(hook_fargs3_t *args, void *udata)
     } else if (line_is_frida_artifact(line)) {
         merge_hidden_range(m, start, line);
         m->count = start;
-    } else if (line_is_anon_exec(line)) {
-        rewrite_anon_exec_permissions(m, start, line);
     }
     kfunc_vfree(line);
 }
